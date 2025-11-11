@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YouTube 키워드 분석 도구 — 데모</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family:system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background:linear-gradient(135deg,#FF0000 0%,#CC0000 100%); min-height:100vh; padding:20px; }
+    .container { max-width:1200px; margin:0 auto; }
+    .header { text-align:center; color:#fff; margin-bottom:40px; }
+    .header h1 { font-size:2.4rem; margin-bottom:8px; text-shadow:2px 2px 4px rgba(0,0,0,.25); }
+    .card { background:#fff; border-radius:20px; padding:28px; box-shadow:0 16px 48px rgba(0,0,0,.25); }
+    .search-box { display:flex; gap:12px; margin-bottom:16px; }
+    .search-box input { flex:1; padding:14px; border:2px solid #e0e0e0; border-radius:12px; font-size:16px; }
+    .search-box input:focus { outline:none; border-color:#FF0000; }
+    .search-box button { padding:14px 28px; background:linear-gradient(135deg,#FF0000 0%,#CC0000 100%); color:#fff; border:none; border-radius:12px; font-weight:700; cursor:pointer; }
+    .example-keywords { background:#fff3f3; padding:12px; border-radius:10px; margin-bottom:16px; }
+    .keyword-tags { display:flex; flex-wrap:wrap; gap:8px; }
+    .keyword-tag { background:#fff; color:#FF0000; padding:6px 12px; border-radius:18px; border:1px solid #FFE0E0; cursor:pointer; font-size:14px; }
+    .loading { display:none; text-align:center; padding:24px; }
+    .loading.active { display:block; }
+    .spinner { border:5px solid #f3f3f3; border-top:5px solid #FF0000; border-radius:50%; width:48px; height:48px; animation:spin 1s linear infinite; margin:0 auto 12px; }
+    @keyframes spin { 0% {transform:rotate(0)} 100% {transform:rotate(360deg)} }
+    .error { display:none; background:#ffe6e6; color:#b00000; border-left:4px solid #b00000; padding:14px; border-radius:10px; margin:12px 0; }
+    .error.active { display:block; }
+    .result { display:none; margin-top:20px; }
+    .result.active { display:block; }
+    .result-header { background:linear-gradient(135deg,#FF0000 0%,#CC0000 100%); color:#fff; padding:16px; border-radius:12px; margin-bottom:12px; }
+    .analysis-content { background:#f8f9fa; padding:16px; border-radius:12px; line-height:1.8; white-space:pre-wrap; border-left:4px solid #FF0000; }
+    .stats-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin:12px 0 16px; }
+    .stat-card { background:linear-gradient(135deg,#fff 0%,#f8f9fa 100%); padding:14px; border-radius:10px; border:2px solid #f0f0f0; text-align:center; }
+    .stat-card h4 { color:#FF0000; font-size:13px; margin-bottom:6px; }
+    .stat-card p { font-weight:800; font-size:22px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>🔍 YouTube 키워드 분석 도구 — 데모</h1>
+      <p>검색어를 입력하면 YouTube Data API로 상위 영상·채널을 수집해 간단히 분석합니다.</p>
+    </div>
+
+    <div class="card">
+      <div class="search-box">
+        <input id="keyword" placeholder="예: 통기타 발라드, 트로트 가요, 운동 루틴" />
+        <button id="searchBtn">🔍 분석하기</button>
+      </div>
+
+      <div class="example-keywords">
+        <div class="keyword-tags">
+          <span class="keyword-tag" onclick="setKeyword('통기타 발라드')">통기타 발라드</span>
+          <span class="keyword-tag" onclick="setKeyword('7080 발라드')">7080 발라드</span>
+          <span class="keyword-tag" onclick="setKeyword('트로트 커버')">트로트 커버</span>
+          <span class="keyword-tag" onclick="setKeyword('여자 락 발라드')">여자 락 발라드</span>
+        </div>
+      </div>
+
+      <div id="error" class="error"></div>
+      <div id="loading" class="loading">
+        <div class="spinner"></div>
+        <div>유튜브 데이터를 불러오는 중…</div>
+      </div>
+
+      <div id="result" class="result">
+        <div class="result-header">
+          <h3>📊 분석 결과</h3>
+          <p id="keywordDisplay"></p>
+        </div>
+        <div class="stats-grid" id="stats"></div>
+        <div class="analysis-content" id="resultContent"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ⛔️ 테스트 키 입력 (반드시 본인 키로 교체, 공개 금지)
+    const YT_API_KEY = "AIzaSyBHc1GHYbPEb3fVFyv_W1QPF88qm_byWbs
+";
+
+    const el = (id) => document.getElementById(id);
+    el('searchBtn').addEventListener('click', analyze);
+    el('keyword').addEventListener('keypress', (e)=>{ if(e.key==='Enter') analyze(); });
+
+    function setKeyword(k){ el('keyword').value = k; analyze(); }
+
+    async function analyze(){
+      const q = el('keyword').value.trim();
+      if(!q){ return showError('분석할 키워드를 입력하세요.'); }
+      clearUI(); toggle('loading', true);
+      try{
+        // 1) 검색 결과
+        const search = await ytSearch(q);
+        if(!search.items?.length){ return showError('검색 결과가 없습니다. 키워드를 변경해 보세요.'); }
+
+        // 2) 영상 상세 + 채널 묶기
+        const videoIds = search.items.map(v=>v.id.videoId).filter(Boolean).slice(0,25);
+        const videos = await ytVideos(videoIds);
+        const channelMap = new Map();
+        videos.items.forEach(v=>{
+          const cid = v.snippet.channelId;
+          const cname = v.snippet.channelTitle;
+          const views = Number(v.statistics?.viewCount||0);
+          const likes = Number(v.statistics?.likeCount||0);
+          if(!channelMap.has(cid)) channelMap.set(cid, { cid, cname, videos:[], totalViews:0, totalLikes:0 });
+          const obj = channelMap.get(cid);
+          obj.videos.push(v); obj.totalViews += views; obj.totalLikes += likes;
+        });
+
+        // 3) 상위 채널 추출
+        const topChannels = [...channelMap.values()].sort((a,b)=>b.totalViews-a.totalViews).slice(0,5);
+
+        // 4) 간단 지표
+        const totalViews = videos.items.reduce((s,v)=>s+Number(v.statistics?.viewCount||0),0);
+        const avgViews = Math.round(totalViews / videos.items.length);
+        const avgDuration = avgIsoDuration(videos.items);
+
+        renderStats({ totalVideos: videos.items.length, totalViews, avgViews, avgDuration });
+
+        // 5) 휴리스틱 기반 분석 문구
+        const trends = inferTrends(videos.items);
+        const audience = inferAudience(videos.items);
+        const competition = inferCompetition(videos.items);
+        const niches = suggestNiches(q, videos.items, topChannels);
+
+        const text = [
+          `1) 인기 채널\n- ${topChannels.map((c,i)=>`${i+1}. ${c.cname} (예상 누적 조회수: ${fmt(c.totalViews)})`).join('\n- ')}`,
+          `\n2) 콘텐츠 트렌드\n- ${trends.join('\n- ')}`,
+          `\n3) 시청자 분석\n- ${audience.join('\n- ')}`,
+          `\n4) 경쟁 환경\n- ${competition.join('\n- ')}`,
+          `\n5) 기회 분석\n- ${niches.join('\n- ')}`
+        ].join('\n');
+
+        el('keywordDisplay').textContent = `"${q}" 키워드 분석(데모)`;
+        el('resultContent').textContent = text;
+        toggle('result', true);
+      }catch(err){
+        console.error(err); showError('분석 중 오류가 발생했습니다. 콘솔을 확인하세요.');
+      }finally{ toggle('loading', false); }
+    }
+
+    function clearUI(){ toggle('result', false); toggle('error', false); el('resultContent').textContent=''; el('stats').innerHTML=''; }
+    function toggle(id, on){ el(id).classList[on?'add':'remove']('active'); }
+    function showError(m){ el('error').textContent = '⚠️ '+m; toggle('error', true); toggle('loading', false); }
+
+    async function ytSearch(q){
+      const url = new URL('https://www.googleapis.com/youtube/v3/search');
+      url.search = new URLSearchParams({ key:AIzaSyBHc1GHYbPEb3fVFyv_W1QPF88qm_byWbs, part:'snippet', q, type:'video', maxResults:'25', regionCode:'KR', relevanceLanguage:'ko' });
+      const res = await fetch(url); if(!res.ok) throw new Error('YouTube search failed');
+      return res.json();
+    }
+
+    async function ytVideos(ids){
+      const url = new URL('https://www.googleapis.com/youtube/v3/videos');
+      url.search = new URLSearchParams({ key: YT_API_KEY, part:'snippet,contentDetails,statistics', id: ids.join(',') });
+      const res = await fetch(url); if(!res.ok) throw new Error('YouTube videos failed');
+      return res.json();
+    }
+
+    function avgIsoDuration(items){
+      const secs = items.map(v=>isoToSec(v.contentDetails?.duration||'PT0S')).filter(Boolean);
+      const avg = secs.length ? Math.round(secs.reduce((a,b)=>a+b,0)/secs.length) : 0;
+      return secToHMS(avg);
+    }
+    function isoToSec(iso){
+      const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/); if(!m) return 0; const [_,H,M,S]=m; return (Number(H||0)*3600)+(Number(M||0)*60)+Number(S||0);
+    }
+    function secToHMS(s){ const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), sec=s%60; return (h?`${h}h `:'')+`${m}m ${sec}s`; }
+    function fmt(n){ return new Intl.NumberFormat('ko-KR').format(n); }
+
+    function renderStats({ totalVideos, totalViews, avgViews, avgDuration }){
+      el('stats').innerHTML = `
+        <div class="stat-card"><h4>수집 영상 수</h4><p>${fmt(totalVideos)}</p></div>
+        <div class="stat-card"><h4>총 조회수(표본)</h4><p>${fmt(totalViews)}</p></div>
+        <div class="stat-card"><h4>평균 조회수</h4><p>${fmt(avgViews)}</p></div>
+        <div class="stat-card"><h4>평균 길이</h4><p>${avgDuration}</p></div>
+      `;
+    }
+
+    function inferTrends(videos){
+      const titles = videos.map(v=>`${v.snippet.title} ${v.snippet.description}`.toLowerCase());
+      const hints = [];
+      if(titles.some(t=>/cover|커버|라이브/.test(t))) hints.push('커버/라이브 포맷의 비중이 높음');
+      if(titles.some(t=>/shorts|쇼츠/.test(t))) hints.push('쇼츠 활용 증가(하이라이트/요약)');
+      if(titles.some(t=>/official|mv|뮤직비디오/.test(t))) hints.push('공식 MV·하이라이트 경쟁 존재');
+      if(hints.length===0) hints.push('튜토리얼/리뷰/하이라이트 혼합형 트렌드');
+      return hints;
+    }
+    function inferAudience(videos){
+      const hints = [];
+      const hasLive = videos.some(v=>/live|라이브/i.test(v.snippet.title));
+      const avgDur = isoToSec(avgIsoDurationObj(videos));
+      if(hasLive) hints.push('실시간·공연형 콘텐츠 선호층 존재');
+      hints.push('한국어 메인 타깃(ko 지역/언어 기준)');
+      if(avgDur>600) hints.push('10분+ 중장편도 시청 수요 있음'); else hints.push('짧은 영상(≤10분) 선호 경향');
+      return hints;
+    }
+    function avgIsoDurationObj(items){
+      const sum = items.reduce((a,v)=>a+isoToSec(v.contentDetails?.duration||'PT0S'),0);
+      const avg = items.length?Math.round(sum/items.length):0; return { contentDetails:{ duration: secToISO(avg) } };
+    }
+    function secToISO(s){ const h=Math.floor(s/3600), m=Math.floor((s%3600)/60), sec=s%60; return `PT${h?h+'H':''}${m?m+'M':''}${sec?sec+'S':''}`; }
+    function inferCompetition(videos){
+      const avg = Math.round(videos.reduce((a,v)=>a+Number(v.statistics?.viewCount||0),0)/(videos.length||1));
+      return [ avg > 100000 ? '상당한 경쟁(평균 조회수 10만+)' : avg > 20000 ? '중간 경쟁(평균 2만+)' : '낮은 경쟁(평균 2만 미만)' ];
+    }
+    function suggestNiches(q, videos, topChannels){
+      const niches = [];
+      if(videos.some(v=>/shorts|쇼츠/i.test(v.snippet.title))) niches.push('쇼츠 + 롱폼 연계(요약→풀버전 링크)');
+      niches.push('썸네일 A/B 테스트(인물 클로즈업 vs 텍스트 강조)');
+      niches.push('[제목] 키워드+감정어(예: 공감, 눈물, 레전드) 조합');
+      niches.push('콜라보/듀엣·라이브 클립 시리즈화');
+      if(/발라드|트로트|통기타/.test(q)) niches.push('MR/가사 자막·무대 세트 메이킹 콘텐츠');
+      if(topChannels.length>=3) niches.push('상위 3개 채널 업로드 빈도·시간대 벤치마킹');
+      return niches;
+    }
+  </script>
+</body>
+</html>
+
